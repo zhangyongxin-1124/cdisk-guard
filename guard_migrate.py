@@ -413,6 +413,76 @@ def scan_services(old_root: str) -> list:
 
 
 # ============================================================
+# 二.5、进程占用检测 / 关闭（v6.18 新增）
+# ============================================================
+
+def running_processes_in(src) -> list:
+    """找出「exe 就在这个软件目录里、当前正在运行」的进程。
+
+    只读检测，不关闭任何进程。返回 [{name, pid, exe}]，无则 []。
+    复用 guard_attribution 的进程枚举（无需管理员权限；失败返回空）。
+    """
+    try:
+        import guard_attribution
+    except Exception:
+        return []
+    try:
+        return guard_attribution.processes_in_dir(str(src))
+    except Exception:
+        return []
+
+
+def _taskkill(pid: int, force: bool = False, timeout: int = 30) -> bool:
+    """对单个 PID 发 taskkill（force=False 为优雅关闭，发 WM_CLOSE 给保存机会）。"""
+    cmd = ["taskkill", "/PID", str(pid), "/T"]
+    if force:
+        cmd.append("/F")
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=timeout)
+        return True
+    except Exception:
+        return False
+
+
+def _pid_alive(pid: int) -> bool:
+    """PID 是否仍有存活进程（tasklist 按 PID 过滤）。"""
+    try:
+        out = subprocess.run(["tasklist", "/FI", "PID eq %d" % pid, "/NH"],
+                             capture_output=True, timeout=15)
+        return str(pid) in out.stdout.decode("gbk", "replace")
+    except Exception:
+        return True    # 不确定就当还活着，交给强杀再兜底
+
+
+def terminate_processes(procs, log=print) -> dict:
+    """关闭给定进程：先优雅请求退出，仍存活的再强杀。
+
+    procs: 来自 running_processes_in() 的 [{name, pid, exe}]。
+    返回 {closed, failed, closed_pids, failed_pids}。
+    只动传入的 PID，绝不碰无关进程；强杀（/F）是最后兜底。
+    """
+    pids = sorted({int(p["pid"]) for p in procs if p.get("pid")})
+    if not pids:
+        return {"closed": 0, "failed": 0, "closed_pids": [], "failed_pids": []}
+    for pid in pids:
+        log(f"    关闭进程 PID {pid}（先请求退出，给保存机会）…")
+        _taskkill(pid, force=False)
+    time.sleep(1.0)
+    still = [pid for pid in pids if _pid_alive(pid)]
+    for pid in still:
+        log(f"    进程 PID {pid} 未退出，改为强制终止…")
+        _taskkill(pid, force=True)
+    time.sleep(0.5)
+    alive = [pid for pid in pids if _pid_alive(pid)]
+    return {
+        "closed": len(pids) - len(alive),
+        "failed": len(alive),
+        "closed_pids": [p for p in pids if p not in alive],
+        "failed_pids": alive,
+    }
+
+
+# ============================================================
 # 三、风险分级
 # ============================================================
 
@@ -505,6 +575,18 @@ def build_plan(src, dst_root, keep_link=True, *, shortcuts=None,
     svc = services if services is not None else scan_services(old)
     risk = assess_risk(src, sc, reg, svc)
 
+    # v6.18：检测「软件自身进程是否正在运行」——运行中的文件被占用，复制/改名会失败
+    running = running_processes_in(src)
+    if running:
+        names = "、".join(p["name"] for p in running[:4])
+        more = f" 等 {len(running)} 个" if len(running) > 4 else ""
+        risk["reasons"].append(
+            f"软件正在运行（{names}{more}），文件会被占用导致迁移失败，"
+            "可在执行时一键关闭后继续")
+        if risk["level"] == RISK_LOW:
+            risk["level"] = RISK_MED
+            risk["color"] = RISK_COLORS[RISK_MED]
+
     sc_rows = []
     for s in sc:
         if not _shortcut_hits(s, old):
@@ -542,6 +624,7 @@ def build_plan(src, dst_root, keep_link=True, *, shortcuts=None,
         "size": size, "files": cnt, "keep_link": bool(keep_link),
         "risk": risk, "shortcuts": sc_rows, "registry": reg_rows,
         "services": svc, "steps": steps,
+        "running": running,
         "need_confirm_high_risk": risk["level"] == RISK_HIGH,
     }
 
@@ -658,10 +741,24 @@ def apply_plan(plan: dict, log=print, dry_run=False,
     except OSError:
         pass
 
+    # v6.18：复制前再查一次运行中的进程——计划生成后软件可能又被启动了。
+    # 有进程占用就停下，让界面提示「关闭后继续」，绝不带着占用硬搬。
+    running = running_processes_in(src)
+    if running:
+        res["stage"] = "软件正在运行"
+        res["detail"] = "、".join(p["name"] for p in running[:6])
+        res["running"] = running
+        return res
+
     log(f"    ① 复制 {plan['files']} 个文件（{human_size(plan['size'])}）…")
     ok, rc = gwizard.quiet_copy(src, dst)
     if not ok:
-        res["stage"], res["detail"] = "复制失败", f"robocopy 返回码 {rc}"
+        running = running_processes_in(src)
+        detail = f"robocopy 返回码 {rc}"
+        if running:
+            detail += "；仍占用进程：" + "、".join(p["name"] for p in running[:6])
+        res["stage"], res["detail"] = "复制失败", detail
+        res["running"] = running
         return res
     dsize, dcnt, _ = gpaths.dir_size(dst, max_items=plan["files"] * 2 + 100)
     if plan["files"] and dcnt < plan["files"] * 0.99:
@@ -683,8 +780,12 @@ def apply_plan(plan: dict, log=print, dry_run=False,
     except OSError as e:
         # 引用已经改过了 → 立刻还原，绝不留半吊子
         _restore_references(backup)
-        res["stage"], res["detail"] = "重命名失败", \
-            f"{type(e).__name__}（可能有文件被占用）；已还原引用，你的数据未改动"
+        running = running_processes_in(src)
+        detail = f"{type(e).__name__}（可能有文件被占用）；已还原引用，你的数据未改动"
+        if running:
+            detail += "；占用进程：" + "、".join(p["name"] for p in running[:6])
+        res["stage"], res["detail"] = "重命名失败", detail
+        res["running"] = running
         return res
 
     if plan.get("keep_link", True):

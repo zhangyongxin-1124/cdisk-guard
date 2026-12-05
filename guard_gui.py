@@ -79,7 +79,7 @@ import guard_theme as GT
 from guard_bridge import bridge, IDYES, IDNO, IDCANCEL, IDOK
 
 APP_NAME = "C盘守卫"
-APP_VERSION = "6.17"
+APP_VERSION = "6.18"
 ICON_PATH = _resource("guard_icon.ico")
 MB = engine  # 常量速记
 
@@ -3942,10 +3942,14 @@ class MainWindow(QMainWindow):
         lv = plan["risk"]["level"]
         self.lbl_mig_state.setStyleSheet(
             f"color:{plan['risk']['color']}; font-size:12px; font-weight:bold;")
+        running = plan.get("running") or []
+        extra = (f"　⚠️ 检测到 {len(running)} 个进程正在运行，"
+                 "执行迁移时可一键关闭后继续。" if running else "")
         self.lbl_mig_state.setText(
             f"风险等级：{lv}。这只是模拟运行，尚未改动任何文件。"
             + ("　高风险：建议改用「卸载后重装到目标盘」；确要继续请在执行时再次确认。"
-               if lv == "高" else ""))
+               if lv == "高" else "")
+            + extra)
         self.b_mig_apply.setEnabled(True)
 
     def _mig_do_apply(self):
@@ -3962,12 +3966,26 @@ class MainWindow(QMainWindow):
                 "yesno", "warning")
             if r != IDYES:
                 return
+        # v6.18：软件正在运行 → 明确列出进程，让用户一键关闭后继续
+        running = plan.get("running") or []
+        if running:
+            names = "\n".join(
+                f"  · {p.get('name', '未知')}（PID {p.get('pid')}）" for p in running)
+            r = bridge.ask(
+                APP_NAME,
+                f"检测到「{plan['name']}」正在运行（{len(running)} 个进程）：\n\n"
+                f"{names}\n\n"
+                "运行中的软件会占用文件，导致迁移失败。\n"
+                "是否先关闭这些进程，再自动继续迁移？\n\n"
+                "（请先保存该软件里未保存的工作）",
+                "yesno", "warning")
+            if r != IDYES:
+                return
         r = bridge.ask(
             APP_NAME,
             f"现在开始把「{plan['name']}」搬到\n{plan['dst']} 吗？\n\n"
             f"共 {plan['files']} 个文件 / {engine.human_size(plan['size'])}；\n"
-            "会先复制并校验，再更新快捷方式与注册表，最后处理原位置。\n"
-            "期间请不要操作这个软件。",
+            "会先复制并校验，再更新快捷方式与注册表，最后处理原位置。",
             "okcancel", "warning")
         if r != IDOK:
             return
@@ -3979,7 +3997,20 @@ class MainWindow(QMainWindow):
             def log(msg):
                 self.migrate_progress.emit(str(msg))
             try:
-                res = guard_migrate.apply_plan(plan, log=log)
+                if running:
+                    log(f"正在关闭 {len(running)} 个占用进程…")
+                    kres = guard_migrate.terminate_processes(running, log=log)
+                    if kres.get("failed"):
+                        failed = [p for p in running
+                                  if p.get("pid") in kres["failed_pids"]]
+                        res = {"ok": False, "stage": "软件正在运行",
+                               "detail": "、".join(p.get("name", "未知")
+                                                    for p in failed),
+                               "running": failed}
+                    else:
+                        res = guard_migrate.apply_plan(plan, log=log)
+                else:
+                    res = guard_migrate.apply_plan(plan, log=log)
             except Exception as e:
                 res = {"ok": False, "stage": "异常", "detail": str(e)}
             self.migrate_apply_done.emit(res)
@@ -4000,13 +4031,28 @@ class MainWindow(QMainWindow):
                 "不满意可以点「↩️ 撤销一次迁移」搬回原位。")
             self.lbl_mig_state.setText(
                 f"✅ 迁移完成：{res['detail']}（可撤销）")
-        else:
-            QMessageBox.warning(self, APP_NAME,
-                                f"迁移没有完成：{res.get('stage', '')}\n\n"
-                                f"{res.get('detail', '')}\n\n"
-                                "你的数据未被破坏，引用已按原样还原。")
+            self._mig_plan = None
+            self._mig_refresh_apps()
+            return
+        # v6.18：进程占用未解除 → 保留计划，让用户手动退出后重试，不刷新列表打断
+        if res.get("stage") == "软件正在运行":
+            running = res.get("running") or []
+            names = "\n".join(
+                f"  · {p.get('name', '未知')}（PID {p.get('pid')}）" for p in running)
+            QMessageBox.warning(
+                self, APP_NAME,
+                f"仍检测到以下进程正在运行，未能关闭：\n\n{names}\n\n"
+                "请手动退出这些软件后，再点「▶️ 执行迁移」重试。\n"
+                "（你的数据未被改动）")
             self.lbl_mig_state.setText(
-                f"❌ {res.get('stage', '未完成')}：{res.get('detail', '')}")
+                f"⚠️ 请先退出：{res.get('detail', '')}，再点执行迁移重试")
+            return
+        QMessageBox.warning(self, APP_NAME,
+                            f"迁移没有完成：{res.get('stage', '')}\n\n"
+                            f"{res.get('detail', '')}\n\n"
+                            "你的数据未被破坏，引用已按原样还原。")
+        self.lbl_mig_state.setText(
+            f"❌ {res.get('stage', '未完成')}：{res.get('detail', '')}")
         self._mig_plan = None
         self._mig_refresh_apps()
 

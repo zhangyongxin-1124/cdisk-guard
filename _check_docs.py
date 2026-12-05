@@ -22,6 +22,7 @@ MANUAL = ROOT / "使用说明_桌面版.txt"
 GUI = ROOT / "guard_gui.py"
 FASTSCAN = ROOT / "guard_fastscan.py"
 CLEANER = ROOT / "guard_cleaner.py"
+MIGRATE = ROOT / "guard_migrate.py"
 ENGINE = ROOT / "c_disk_guard.py"
 SPEC = ROOT / "CDiskGuardGUI.spec"
 GITIGNORE = ROOT / ".gitignore"
@@ -71,6 +72,7 @@ def main() -> int:
     c = Checker()
     s_readme, s_manual = read(README), read(MANUAL)
     s_gui, s_fast, s_clean = read(GUI), read(FASTSCAN), read(CLEANER)
+    s_migrate = read(MIGRATE)
     s_engine = read(ENGINE)
     s_spec, s_ignore, s_portable = read(SPEC), read(GITIGNORE), read(PORTABLE_MANUAL)
 
@@ -321,6 +323,15 @@ def main() -> int:
                 hits.append(f"{f.name}: {desc}")
     c.ck(not hits, "源码不含联网 / 提权 / 驱动 / 服务安装代码",
          "发现：" + "；".join(hits))
+
+    # ---------- 11f. v6.18 软件迁移进程占用检测：代码与两份文档同时存在 ----------
+    c.ck("def running_processes_in(" in s_migrate
+         and "def terminate_processes(" in s_migrate,
+         "guard_migrate 具备进程占用检测与一键关闭能力",
+         "函数缺失，与文档描述不符")
+    for label, txt in (("README", s_readme), ("使用说明", s_manual)):
+        c.ck("占用" in txt and "一键关闭" in txt,
+             f"{label} 说明「进程占用检测 + 一键关闭」")
 
     # ---------- 12. 发布包内文档（可选）----------
     if args.zip:
