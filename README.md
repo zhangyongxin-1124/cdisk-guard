@@ -4,7 +4,7 @@
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-blue) ![Python](https://img.shields.io/badge/python-3.10%2B-green) ![License](https://img.shields.io/badge/license-MIT-orange)
 
-> **当前版本：程序内 v6.18 / 发布版 v6.0.9。** 本文档与 `使用说明_桌面版.txt` 随代码同步更新，
+> **当前版本：程序内 v6.18 / 发布版 v6.0.10。** 本文档与 `使用说明_桌面版.txt` 随代码同步更新，
 > 每次发版前运行 `python _check_docs.py` 自动校验一致性。
 
 > **关于「拦截」的准确说法**：Windows 普通应用无法在文件真正落盘**之前**阻止写入
