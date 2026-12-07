@@ -1316,11 +1316,15 @@ class Guard:
         when = guard_growth.age_text(al.get("days", 1.0))
         st = disk_state()
 
+        act = al.get("action", "migrate")
         if al["kind"] == "installers":
             files = al.get("files", [])
             detail = (f"   下载目录里攒了 {len(files)} 个文件（安装包/压缩包之类），"
                       f"共 {human_size(cur)}")
             action = "搬到别的盘，原位留快捷方式"
+        elif act == "clean":
+            detail = f"   这个目录现在一共 {human_size(cur)}（缓存类，可安全清理）"
+            action = "清理这些缓存文件（永久删除，正在被占用的会自动跳过）"
         else:
             detail = f"   这个目录现在一共 {human_size(cur)}"
             action = "搬到别的盘，原位留目录联接（软件照常用，随时可撤回）"
@@ -1348,38 +1352,55 @@ class Guard:
             return
 
         if r == IDYES:
-            drive = self.pick_drive("C 盘守卫 — 选择目标盘",
-                                    f"把「{label}」（{human_size(cur)}）搬到哪个盘？")
-            if not drive:
-                self.growth.settle(al["key"])
-                return
-            base = Path(drive)
-            if al["kind"] == "installers":
-                res = guard_growth.relocate_files(al["files"], base / "已迁移" / "安装包")
-                ok = res["moved"] > 0
-                msg = (f"搬走 {res['moved']} 个文件，释放 {human_size(res['freed'])}\n"
-                       f"原位留下的快捷方式仍指向新位置。")
-                if res["failed"]:
-                    msg += f"\n{len(res['failed'])} 个搬运失败（多半是被占用），原文件没动。"
-                self.log("聚合", label, cur, "已搬安装包", str(base))
-            else:
-                dst = base / "已迁移" / guard_wizard.safe_name(label)
-                self.self_actions[str(al["path"])] = time.time()
-                res = guard_wizard.migrate_app_dir(al["path"], dst)
+            if act == "clean":
+                # 缓存清理：永久删除，不涉及目标盘
+                res = guard_wizard.clean_dir(al["path"])
                 ok = res["ok"]
-                msg = (f"「{label}」已搬到：\n{dst}\n\n"
-                       f"C 盘原位留了目录联接，软件还按老路径读写，完全无感。\n"
-                       f"以后想撤回：C盘守卫.exe --undo"
-                       if ok else f"搬家失败：{res['stage']} — {res['detail']}")
-                self.log("聚合", label, cur, "已搬家" if ok else "搬家失败", str(dst))
-            alert_box("C 盘守卫 — 搬家完成" if ok else "C 盘守卫 — 搬家未完成",
-                      msg, MB_ICONINFO if ok else MB_ICONWARNING)
+                msg = (f"已清理「{label}」：{res['detail']}\n\n"
+                       "这是缓存类文件，删掉不影响软件使用；正在被占用的已自动跳过。"
+                       if ok else f"清理失败：{res['stage']} — {res['detail']}")
+                self.log("聚合", label, cur, "已清理" if ok else "清理失败", str(al["path"]))
+                base = None
+            else:
+                drive = self.pick_drive("C 盘守卫 — 选择目标盘",
+                                        f"把「{label}」（{human_size(cur)}）搬到哪个盘？")
+                if not drive:
+                    self.growth.settle(al["key"])
+                    return
+                base = Path(drive)
+                if al["kind"] == "installers":
+                    res = guard_growth.relocate_files(al["files"], base / "已迁移" / "安装包")
+                    ok = res["moved"] > 0
+                    msg = (f"搬走 {res['moved']} 个文件，释放 {human_size(res['freed'])}\n"
+                           f"原位留下的快捷方式仍指向新位置。")
+                    if res["failed"]:
+                        msg += f"\n{len(res['failed'])} 个搬运失败（多半是被占用），原文件没动。"
+                    self.log("聚合", label, cur, "已搬安装包", str(base))
+                else:
+                    dst = base / "已迁移" / guard_wizard.safe_name(label)
+                    self.self_actions[str(al["path"])] = time.time()
+                    res = guard_wizard.migrate_app_dir(al["path"], dst)
+                    ok = res["ok"]
+                    msg = (f"「{label}」已搬到：\n{dst}\n\n"
+                           f"C 盘原位留了目录联接，软件还按老路径读写，完全无感。\n"
+                           f"以后想撤回：C盘守卫.exe --undo"
+                           if ok else f"搬家失败：{res['stage']} — {res['detail']}")
+                    self.log("聚合", label, cur, "已搬家" if ok else "搬家失败", str(dst))
+            title = ("C 盘守卫 — 清理完成" if ok else "C 盘守卫 — 清理未完成") \
+                if act == "clean" else \
+                ("C 盘守卫 — 搬家完成" if ok else "C 盘守卫 — 搬家未完成")
+            alert_box(title, msg, MB_ICONINFO if ok else MB_ICONWARNING)
             guard_wizard.save_migrations(guard_wizard.load_migrations() + [{
                 "时间": datetime.datetime.now().isoformat(timespec="seconds"),
-                "名称": label, "key": al["key"], "类型": "聚合搬家",
+                "名称": label, "key": al["key"],
+                "类型": "缓存清理" if act == "clean" else "聚合搬家",
                 "原位置": str(al["path"]) if al["path"] else "下载目录安装包",
-                "新位置": str(base), "大小": cur,
-                "结果": "完成" if ok else "失败", "说明": "用户从聚合提示选择搬家",
+                "新位置": (str(al["path"]) if act == "clean"
+                           else str(base) if base is not None else "下载目录安装包"),
+                "大小": cur,
+                "结果": "完成" if ok else "失败",
+                "说明": ("用户从聚合提示选择清理缓存"
+                         if act == "clean" else "用户从聚合提示选择搬家"),
             }])
         elif r == IDCANCEL:
             self.growth.mute(al["key"])

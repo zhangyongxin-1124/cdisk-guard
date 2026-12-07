@@ -85,9 +85,13 @@ class GrowthMonitor:
         for t, p, size, cnt in rows[:self.MAX_TARGETS]:
             key = t["key"]
             if key in self.state["apps"]:
+                # 老版本 state 没有 action 字段，这里补上（clean 分类绝不能当搬家）
+                if "action" not in self.state["apps"][key]:
+                    self.state["apps"][key]["action"] = t.get("action", "migrate")
                 continue
             self.state["apps"][key] = {
                 "label": t["label"], "path": str(p), "category": t["category"],
+                "action": t.get("action", "migrate"),
                 "baseline": size, "baseline_ts": now(),
                 "last_ask": 0.0, "muted": False,
             }
@@ -129,6 +133,7 @@ class GrowthMonitor:
             alerts.append({
                 "kind": "app", "key": key, "label": st["label"], "path": p,
                 "cur": cur, "delta": delta, "files": cnt,
+                "action": st.get("action", "migrate"),
                 "days": max(1.0, (now() - st.get("baseline_ts", now())) / 86400),
             })
 

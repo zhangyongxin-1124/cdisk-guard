@@ -79,7 +79,7 @@ import guard_theme as GT
 from guard_bridge import bridge, IDYES, IDNO, IDCANCEL, IDOK
 
 APP_NAME = "C盘守卫"
-APP_VERSION = "6.18"
+APP_VERSION = "6.19"
 ICON_PATH = _resource("guard_icon.ico")
 MB = engine  # 常量速记
 

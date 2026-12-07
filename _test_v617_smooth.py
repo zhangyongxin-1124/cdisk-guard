@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """v6.17 切页顺滑专项测试：批量插入、子行懒加载、定时刷新按页分流、概况页指纹跳过。"""
-import sys, time, types
+import sys, time, types, re
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -29,7 +29,10 @@ chk("_goto_page 记录当前页并延迟刷新",
     "self._cur_page = key" in src and "QTimer.singleShot(30, self._refresh_home)" in src)
 chk("存量盘点同款批量插入",
     src.count("t.setSortingEnabled(False)") >= 1 and "t.addTopLevelItems(nodes)" in src)
-chk("版本号已是 6.17", 'APP_VERSION = "6.17"' in src)
+_ver_m = re.search(r'APP_VERSION = "([0-9.]+)"', src)
+_ver = tuple(int(x) for x in _ver_m.group(1).split(".")) if _ver_m else (0,)
+chk("版本号已升至 6.17 及以上", _ver >= (6, 17),
+    f"当前 {_ver_m.group(1) if _ver_m else '?'}")
 
 print("\n【2】行为验证（离屏窗口）")
 from PySide6.QtWidgets import QApplication

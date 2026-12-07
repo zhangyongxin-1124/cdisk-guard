@@ -24,6 +24,7 @@ FASTSCAN = ROOT / "guard_fastscan.py"
 CLEANER = ROOT / "guard_cleaner.py"
 MIGRATE = ROOT / "guard_migrate.py"
 ENGINE = ROOT / "c_disk_guard.py"
+GROWTH = ROOT / "guard_growth.py"
 SPEC = ROOT / "CDiskGuardGUI.spec"
 GITIGNORE = ROOT / ".gitignore"
 PORTABLE_MANUAL = ROOT / "便携版" / "使用说明_桌面版.txt"
@@ -74,6 +75,7 @@ def main() -> int:
     s_gui, s_fast, s_clean = read(GUI), read(FASTSCAN), read(CLEANER)
     s_migrate = read(MIGRATE)
     s_engine = read(ENGINE)
+    s_growth = read(GROWTH)
     s_spec, s_ignore, s_portable = read(SPEC), read(GITIGNORE), read(PORTABLE_MANUAL)
 
     # ---------- 1. 版本号 ----------
@@ -332,6 +334,20 @@ def main() -> int:
     for label, txt in (("README", s_readme), ("使用说明", s_manual)):
         c.ck("占用" in txt and "一键关闭" in txt,
              f"{label} 说明「进程占用检测 + 一键关闭」")
+
+    # ---------- 11g. v6.19 聚合搬家按 action 分流：clean→清理、migrate→搬家 ----------
+    c.ck('"action": t.get("action", "migrate")' in s_growth,
+         "guard_growth 把 action 字段存进聚合状态",
+         "sync_targets 未存 action")
+    c.ck('"action": st.get("action", "migrate")' in s_growth,
+         "guard_growth 聚合告警带 action 字段",
+         "check 未带 action")
+    c.ck('act == "clean"' in s_engine and "clean_dir" in s_engine,
+         "聚合搬家按 action 分流（clean 走清理）",
+         "c_disk_guard 未分流")
+    for label, txt in (("README", s_readme), ("使用说明", s_manual)):
+        c.ck("按类型分流" in txt,
+             f"{label} 说明「缓存清理与搬家分流」")
 
     # ---------- 12. 发布包内文档（可选）----------
     if args.zip:
