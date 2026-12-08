@@ -185,6 +185,7 @@ DEFAULT_CONFIG = {
     # ---- 空间告警 ----
     "空间告警": True,
     "告警剩余GB": 10,          # 剩余低于此值时主动弹窗提醒
+    "告警空闲百分比": 15,       # v6.20：剩余占比低于此值（%）也提醒（与绝对 GB 双阈值，任一触发）
     "告警间隔小时": 12,        # 同一告警最短间隔
     # ---- 转移目标 ----
     "转移目标": {},
@@ -744,6 +745,7 @@ class Guard:
         self.last_recycle = 0.0
         self.last_poll = 0.0
         self.last_space_alert = 0.0
+        self.last_update_remind = 0.0   # v6.20：更新缓冲期提醒的节流时间戳
         self.last_ask_ts = 0.0
         self.ASK_COOLDOWN = 8.0
         self.blocked_count = 0
@@ -1530,7 +1532,12 @@ class Guard:
         if not self.config.get("空间告警", True) or self.auto_choice:
             return
         st = disk_state()
-        if st["free"] / 2 ** 30 > float(self.config.get("告警剩余GB", 10)):
+        # v6.20：双阈值 —— 剩余占比低于「告警空闲百分比」或剩余 GB 低于「告警剩余GB」，任一触发
+        free_pct = 100.0 - st["pct"]
+        free_gb = st["free"] / 2 ** 30
+        pct_line = float(self.config.get("告警空闲百分比", 15))
+        gb_line = float(self.config.get("告警剩余GB", 10))
+        if free_pct > pct_line and free_gb > gb_line:
             return
         gap = float(self.config.get("告警间隔小时", 12)) * 3600
         if time.time() - self.last_space_alert < gap:
@@ -1538,7 +1545,8 @@ class Guard:
         self.last_space_alert = time.time()
         alert_box("C 盘守卫 — C 盘空间不足提醒",
                   "━━━ 空间告警 ━━━\n"
-                  f"C 盘只剩 {human_size(st['free'])}（已用 {st['pct']:.1f}%），{st['icon']} {st['level']}\n\n"
+                  f"C 盘只剩 {human_size(st['free'])}（剩余 {free_pct:.1f}%，"
+                  f"已用 {st['pct']:.1f}%），{st['icon']} {st['level']}\n\n"
                   "━━━ 继续下去会怎样 ━━━\n"
                   "· Windows 更新、软件安装会失败\n"
                   "· 系统会明显卡顿：内存不够时靠硬盘顶，切窗口假死、程序无响应\n"
@@ -1550,6 +1558,44 @@ class Guard:
                   "（此提醒每 " + str(self.config.get("告警间隔小时", 12)) + " 小时最多一次）",
                   MB_ICONWARNING)
         self.log("告警", "C盘剩余空间", st["free"], "已弹窗提醒")
+
+    def maybe_update_grace_remind(self):
+        """v6.20：系统近期更新过 → 提示「观察 7-10 天再清旧版 Windows，保留回滚窗口」。
+
+        检测依据（只读，不删任何东西）：
+          · Windows.old 存在（升级留下的旧系统）
+          · SoftwareDistribution\\Download 非空（近期有更新下载）
+        任一命中即提示，每 7 天最多一次。
+        """
+        if not self.config.get("空间告警", True) or self.auto_choice:
+            return
+        if time.time() - self.last_update_remind < 7 * 86400:
+            return
+        win = os.environ.get("SystemRoot", r"C:\Windows")
+        root = os.path.dirname(os.path.normpath(win))
+        windows_old = os.path.join(root, "Windows.old")
+        dl = os.path.join(win, "SoftwareDistribution", "Download")
+        has_old = os.path.isdir(windows_old)
+        has_dl = False
+        try:
+            has_dl = os.path.isdir(dl) and bool(os.listdir(dl))
+        except OSError:
+            has_dl = False
+        if not (has_old or has_dl):
+            return
+        self.last_update_remind = time.time()
+        what = "、".join(x for x in ("Windows.old 旧系统残留" if has_old else "",
+                                     "Windows 更新缓存" if has_dl else "") if x)
+        alert_box("C 盘守卫 — 系统近期更新过",
+                  "━━━ 先别急着清旧系统 ━━━\n"
+                  f"检测到：{what}\n\n"
+                  "系统刚更新不久，建议先观察 7-10 天：\n"
+                  "· 万一新系统有问题，还能靠回滚窗口退回旧版\n"
+                  "· 确认稳定后，再到「系统缓存」页点「打开磁盘清理」\n"
+                  "  处理旧版 Windows 与更新缓存（本软件不代删）\n\n"
+                  "（此提醒每 7 天最多一次）",
+                  MB_ICONINFO)
+        self.log("提醒", "系统更新缓冲期", 0, "已提示保留回滚窗口")
 
     # ========================================================
     # 四、安装哨兵
@@ -2382,6 +2428,7 @@ class Guard:
                         pass
 
                 self.maybe_space_alert()
+                self.maybe_update_grace_remind()
             except KeyboardInterrupt:
                 break
             except Exception as e:

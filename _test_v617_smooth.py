@@ -44,7 +44,7 @@ g = guard_gui.GuiGuard()
 win = guard_gui.MainWindow(g, minimized=True)
 app.processEvents()
 
-chk("九页导航存在", win.stack.count() == 9, f"实际 {win.stack.count()}")
+chk("十页导航存在", win.stack.count() == 10, f"实际 {win.stack.count()}")
 
 # _cur_page 记录
 win._goto_page("today")
@@ -58,7 +58,7 @@ for k in win._nav_index:
     t0 = time.perf_counter()
     win._goto_page(k)
     worst = max(worst, (time.perf_counter() - t0) * 1000)
-chk("九页切换同步耗时全部 < 60ms", worst < 60, f"最慢 {worst:.1f} ms")
+chk("十页切换同步耗时全部 < 60ms", worst < 60, f"最慢 {worst:.1f} ms")
 
 # 批量填充行数正确
 win._goto_page("today"); app.processEvents()

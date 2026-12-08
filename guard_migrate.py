@@ -634,7 +634,10 @@ def plan_summary(plan: dict) -> str:
     return (f"【{plan['name']}】{human_size(plan['size'])} / {plan['files']} 个文件\n"
             f"风险等级：{r['level']}\n"
             + "\n".join("  · " + x for x in r["reasons"])
-            + "\n\n将执行：\n" + "\n".join("  " + s for s in plan["steps"]))
+            + "\n\n⭐ 优先建议：先试试这个软件自带的「迁移 / 移动」功能\n"
+            "  （Windows 设置 → 应用 → 移动，或软件内置的「更改安装位置」），\n"
+            "  这是最安全的路径；找不到再用下面的目录迁移兜底。\n\n"
+            "将执行：\n" + "\n".join("  " + s for s in plan["steps"]))
 
 
 # ============================================================

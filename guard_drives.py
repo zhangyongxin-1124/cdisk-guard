@@ -191,6 +191,20 @@ def system_drive_letter() -> str:
     return Path(os.environ.get("SystemRoot", "C:\\Windows")).anchor.upper().rstrip(":\\")
 
 
+def has_recovery_partition() -> bool:
+    """检测系统恢复分区（WinRE）迹象：Winre.wim 存在即视为「可能有恢复分区」。
+
+    只读文件探测，不动分区、不提权。这是「扩容检测 + 引导」的轻量触发条件，
+    不是精确分区布局解析（那需要 diskpart / Get-Partition，超出产品底线）。
+    """
+    try:
+        p = (Path(os.environ.get("SystemRoot", r"C:\Windows"))
+             / "System32" / "Recovery" / "Winre.wim")
+        return p.exists()
+    except Exception:
+        return False
+
+
 def brief(info: dict) -> str:
     """给下拉框用的一行摘要：C 盘 · 系统　剩 20.9 GB / 59.4 GB（占用 65%）"""
     gb = 2 ** 30

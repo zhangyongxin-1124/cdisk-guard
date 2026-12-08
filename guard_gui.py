@@ -75,11 +75,12 @@ import guard_migrate          # v6.14 软件迁移向导
 import guard_attribution      # v6.14 来源归因增强
 import guard_policy           # v6.14 可选监控盘 + 拦截白名单
 import guard_linkdisk         # v6.15 联动盘
+import guard_sysclean         # v6.20 系统缓存清理
 import guard_theme as GT
 from guard_bridge import bridge, IDYES, IDNO, IDCANCEL, IDOK
 
 APP_NAME = "C盘守卫"
-APP_VERSION = "6.19"
+APP_VERSION = "6.20"
 ICON_PATH = _resource("guard_icon.ico")
 MB = engine  # 常量速记
 
@@ -1127,6 +1128,8 @@ class MainWindow(QMainWindow):
     # ---- v6.15 联动盘 ----
     link_scan_done = Signal(object)               # 体检结果 {"added","total"}
     link_job_done = Signal(str, object)           # ("make"/"undo", 结果 dict)
+    # ---- v6.20 系统缓存清理 ----
+    sysclean_scan_done = Signal(object)           # 系统缓存扫描结果 dict
 
     def __init__(self, guard: GuiGuard, minimized=False):
         super().__init__()
@@ -1189,6 +1192,7 @@ class MainWindow(QMainWindow):
             ("today",      "今日新增", self._build_today_tab()),
             ("legacy",     "存量盘点", self._build_legacy_tab()),
             ("clean",      "日志清理", self._build_clean_tab()),
+            ("sysclean",   "系统缓存", self._build_sysclean_tab()),
             ("guardlog",   "守卫记录", self._build_log_tab()),
             ("quarantine", "隔离区",   self._build_quar_tab()),
             ("migrate",    "软件迁移", self._build_migrate_tab()),
@@ -1263,6 +1267,7 @@ class MainWindow(QMainWindow):
         self.attr_detail_done.connect(self._on_attr_detail)
         self.link_scan_done.connect(self._on_link_scan_done)
         self.link_job_done.connect(self._on_link_job_done)
+        self.sysclean_scan_done.connect(self._on_sysclean_scan_done)
 
         # 枚举本机磁盘，初始化"检测位置"下拉
         self._reload_drive_combo()
@@ -1573,6 +1578,16 @@ class MainWindow(QMainWindow):
                 len(ws), ok, "" if not errs else "，异常 → " + errs))
         else:
             br.append("监听线程：0 个 —— 全盘拦截未启动！")
+
+        # v6.20：扩容检测 + 引导（明确不做分区操作，只提示 + 引导到系统工具）
+        try:
+            _drv = engine.disk_state()
+            if guard_drives.has_recovery_partition() and _drv.get("pct", 0) >= 88:
+                br.append("扩容提示：检测到系统恢复分区迹象，且 C 盘已用 {:.0f}%。"
+                          "本软件不动磁盘分区；若确需扩容，请用系统「磁盘管理」或第三方分区工具，"
+                          "处理前务必备份重要数据。".format(_drv.get("pct", 0)))
+        except Exception:
+            pass
         return br
 
     def refresh_selfcheck(self):
@@ -3321,6 +3336,253 @@ class MainWindow(QMainWindow):
         self.clean_rows = []
         return w
 
+    # ============================================================
+    # 系统缓存清理（v6.20 新增）
+    # ============================================================
+    def _build_sysclean_tab(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+        lay.addLayout(self._page_head(
+            "系统缓存", "纯缓存该删就删，系统级只列清单、引导你用 Windows 自带工具"))
+
+        tip = QLabel(
+            "浏览器缓存、缩略图、开发工具缓存、崩溃转储……这些删了会自动重建 / 重新下载，\n"
+            "是「轻清理」最肥的一块。下面可勾选清理；Windows 更新缓存、传递优化、Windows.old\n"
+            "这类系统级缓存，本软件只列清单、绝不代删 —— 引导你用 Windows 自带的磁盘清理 / 存储感知处理。")
+        tip.setStyleSheet("color:#555; font-size:12px;")
+        tip.setWordWrap(True)
+        lay.addWidget(tip)
+
+        # ---- 用户级：可勾选清理 ----
+        lay.addWidget(self._sysclean_section_label("可勾选清理（删了会自动重建 / 重新下载）"))
+        top = QHBoxLayout()
+        self.b_sysclean_scan = QPushButton("🔍 立即扫描")
+        self.b_sysclean_scan.setMinimumHeight(34)
+        self.b_sysclean_scan.clicked.connect(self._start_sysclean_scan)
+        self.b_sysclean_sim = QPushButton("🧪 模拟运行（先列清单）")
+        self.b_sysclean_sim.setMinimumHeight(34)
+        self.b_sysclean_sim.setToolTip("只读预览：列出准备清理的每一项与预计释放量，点确认后才会真正删除")
+        self.b_sysclean_sim.clicked.connect(self._sysclean_simulate)
+        self.b_sysclean_clean = QPushButton("🧹 清理勾选的内容")
+        self.b_sysclean_clean.setMinimumHeight(34)
+        self.b_sysclean_clean.setStyleSheet("background:#2f7d32; color:white; font-weight:bold;")
+        self.b_sysclean_clean.clicked.connect(self._sysclean_clean)
+        b_all = QPushButton("全选")
+        b_all.clicked.connect(lambda: self._sysclean_check_all(True))
+        b_none = QPushButton("全不选")
+        b_none.clicked.connect(lambda: self._sysclean_check_all(False))
+        for b in (self.b_sysclean_scan, self.b_sysclean_sim, self.b_sysclean_clean,
+                  b_all, b_none):
+            top.addWidget(b)
+        top.addStretch(1)
+        lay.addLayout(top)
+
+        self.sysclean_tree = QTreeWidget()
+        self.sysclean_tree.setColumnCount(4)
+        self.sysclean_tree.setHeaderLabels(["选择", "缓存项", "体积", "状态"])
+        self.sysclean_tree.setRootIsDecorated(False)
+        self.sysclean_tree.setAlternatingRowColors(True)
+        self.sysclean_tree.setColumnWidth(0, 46)
+        self.sysclean_tree.setColumnWidth(1, 420)
+        self.sysclean_tree.setColumnWidth(2, 90)
+        self.sysclean_tree.setColumnWidth(3, 150)
+        self.sysclean_tree.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.sysclean_tree.itemDoubleClicked.connect(
+            lambda item, _col: self._open_item_location(item))
+        lay.addWidget(self.sysclean_tree, 1)
+
+        self.lbl_sysclean = QLabel("点「立即扫描」看看有哪些纯缓存可以清。")
+        self.lbl_sysclean.setStyleSheet("color:#333; font-size:12px;")
+        self.lbl_sysclean.setWordWrap(True)
+        lay.addWidget(self.lbl_sysclean)
+
+        # ---- 系统级：只列不删 ----
+        lay.addWidget(self._sysclean_section_label("系统级缓存（只列清单，引导处理，绝不代删）"))
+        self.sysclean_sys_tree = QTreeWidget()
+        self.sysclean_sys_tree.setColumnCount(3)
+        self.sysclean_sys_tree.setHeaderLabels(["系统缓存项", "体积", "说明"])
+        self.sysclean_sys_tree.setRootIsDecorated(False)
+        self.sysclean_sys_tree.setAlternatingRowColors(True)
+        self.sysclean_sys_tree.setColumnWidth(0, 260)
+        self.sysclean_sys_tree.setColumnWidth(1, 90)
+        self.sysclean_sys_tree.header().setStretchLastSection(True)
+        self.sysclean_sys_tree.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.sysclean_sys_tree.setMaximumHeight(180)
+        lay.addWidget(self.sysclean_sys_tree)
+
+        row = QHBoxLayout()
+        b_cleanmgr = QPushButton("🧰 打开磁盘清理（cleanmgr）")
+        b_storage = QPushButton("💾 打开存储感知设置")
+        b_uninstall = QPushButton("🗑 打开应用卸载（按大小查看）")
+        b_cleanmgr.setMinimumHeight(32)
+        b_storage.setMinimumHeight(32)
+        b_uninstall.setMinimumHeight(32)
+        b_cleanmgr.clicked.connect(self._sysclean_open_cleanmgr)
+        b_storage.clicked.connect(self._sysclean_open_storage)
+        b_uninstall.clicked.connect(self._sysclean_open_uninstall)
+        row.addWidget(b_cleanmgr)
+        row.addWidget(b_storage)
+        row.addWidget(b_uninstall)
+        row.addStretch(1)
+        lay.addLayout(row)
+
+        self.sysclean_rows = {"user": [], "system": [], "guide": [], "total": 0}
+        return w
+
+    def _sysclean_section_label(self, text):
+        lab = QLabel(text)
+        lab.setStyleSheet("font-weight:600; font-size:13px; color:#333;")
+        return lab
+
+    def _start_sysclean_scan(self):
+        if getattr(self, "_sysclean_scanning", False):
+            return
+        self._sysclean_scanning = True
+        self.b_sysclean_scan.setEnabled(False)
+        self.b_sysclean_scan.setText("🔍 扫描中…")
+        self.lbl_sysclean.setText("正在扫描纯缓存与系统级缓存，请稍等几秒…")
+
+        def work():
+            try:
+                res = guard_sysclean.scan(min_mb=20.0)
+            except Exception as e:
+                res = {"user": [], "system": [], "guide": [], "total": 0,
+                       "error": str(e)}
+            self.sysclean_scan_done.emit(res)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_sysclean_scan_done(self, res):
+        self._sysclean_scanning = False
+        self.b_sysclean_scan.setEnabled(True)
+        self.b_sysclean_scan.setText("🔍 立即扫描")
+        self.sysclean_rows = res
+        self._fill_sysclean(res)
+
+    def _fill_sysclean(self, res):
+        self.sysclean_tree.setUpdatesEnabled(False)
+        self.sysclean_sys_tree.setUpdatesEnabled(False)
+        try:
+            self.sysclean_tree.clear()
+            self.sysclean_sys_tree.clear()
+            if res.get("error"):
+                self.lbl_sysclean.setText("扫描失败：" + str(res["error"]))
+                return
+            for u in res.get("user", []):
+                busy = u.get("busy") or []
+                status = (f"⚠️ {','.join(busy)} 运行中，先退出" if busy else "可清理")
+                note = u.get("note", "")
+                it = QTreeWidgetItem(["", f"{u['name']}　—　{note}",
+                                      engine.human_size(u["size"]), status])
+                it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                it.setCheckState(0, Qt.CheckState.Unchecked)
+                it.setData(0, Qt.UserRole, u)
+                it.setToolTip(1, u["path"] + "\n（双击打开这个位置）")
+                if busy:
+                    it.setForeground(3, QColor("#b26a00"))
+                else:
+                    it.setForeground(2, QColor("#c62828"))
+                self.sysclean_tree.addTopLevelItem(it)
+            for s in res.get("system", []):
+                it = QTreeWidgetItem([s["name"], engine.human_size(s["size"]),
+                                      s.get("note", "")])
+                it.setToolTip(0, s["path"])
+                self.sysclean_sys_tree.addTopLevelItem(it)
+            for g in res.get("guide", []):
+                it = QTreeWidgetItem([g["name"],
+                                      engine.human_size(g["size"]) if g.get("size") else "—",
+                                      g.get("note", "")])
+                self.sysclean_sys_tree.addTopLevelItem(it)
+            total = res.get("total", 0)
+            n_user = len(res.get("user", []))
+            self.lbl_sysclean.setText(
+                f"扫描完成：{n_user} 项纯缓存可清，共可释放约 "
+                f"{engine.human_size(total)}；系统级 {len(res.get('system', [])) + len(res.get('guide', []))} 项只列清单。")
+        finally:
+            self.sysclean_tree.setUpdatesEnabled(True)
+            self.sysclean_sys_tree.setUpdatesEnabled(True)
+
+    def _sysclean_check_all(self, on):
+        for i in range(self.sysclean_tree.topLevelItemCount()):
+            it = self.sysclean_tree.topLevelItem(i)
+            # 占用中的项不可勾选，避免误清正在使用的缓存
+            if (it.data(0, Qt.UserRole) or {}).get("busy"):
+                continue
+            it.setCheckState(0, Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+
+    def _sysclean_selected(self):
+        out = []
+        for i in range(self.sysclean_tree.topLevelItemCount()):
+            it = self.sysclean_tree.topLevelItem(i)
+            if it.checkState(0) == Qt.CheckState.Checked:
+                out.append(it.data(0, Qt.UserRole) or {})
+        return out
+
+    def _sysclean_simulate(self):
+        sel = self._sysclean_selected()
+        if not sel:
+            QMessageBox.information(self, APP_NAME, "先勾选要清理的缓存项（或点「全选」）。")
+            return
+        res = guard_sysclean.clean(sel, dry_run=True)
+        lines = [f"将清理 {len(res['ok'])} 项，预计释放 "
+                 f"{engine.human_size(res['freed'])}："]
+        for e in res["ok"]:
+            lines.append(f"  · {e['name']} — {e['detail']}")
+        if res["fail"]:
+            lines.append("")
+            lines.append("以下不会被清理（系统级 / 异常）：")
+            for e in res["fail"]:
+                lines.append(f"  · {e['name']} — {e['detail']}")
+        QMessageBox.information(self, APP_NAME + " — 模拟运行（未删除任何东西）",
+                                "\n".join(lines))
+
+    def _sysclean_clean(self):
+        sel = self._sysclean_selected()
+        if not sel:
+            QMessageBox.information(self, APP_NAME, "先勾选要清理的缓存项（或点「全选」）。")
+            return
+        n = len(sel)
+        total = sum(x.get("size", 0) for x in sel)
+        r = bridge.ask(
+            APP_NAME,
+            f"确定清理 {n} 项纯缓存、释放约 {engine.human_size(total)} 吗？\n\n"
+            "· 删除后会自动重建 / 重新下载，不影响你的账号和数据\n"
+            "· 正在被软件占用的会自动跳过\n"
+            "· 这是永久删除，不进回收站",
+            "yesno", "warning")
+        if r != IDYES:
+            return
+        res = guard_sysclean.clean(sel)
+        freed = res["freed"]
+        skipped = res["skipped"]
+        msg = (f"清理完成：释放 {engine.human_size(freed)}。\n"
+               f"删除 {res['removed']} 个文件，跳过 {skipped} 项（占用中）。")
+        if res["fail"]:
+            msg += "\n\n未能清理：\n" + "\n".join(
+                f"  · {e['name']} — {e['detail']}" for e in res["fail"])
+        QMessageBox.information(self, APP_NAME + " — 清理完成", msg)
+        self._start_sysclean_scan()
+
+    def _sysclean_open_cleanmgr(self):
+        try:
+            subprocess.Popen(["cleanmgr"], shell=False)
+        except Exception:
+            QMessageBox.information(self, APP_NAME, "无法打开磁盘清理，请在开始菜单搜索「磁盘清理」。")
+
+    def _sysclean_open_storage(self):
+        try:
+            os.startfile("ms-settings:storagesense")
+        except Exception:
+            QMessageBox.information(self, APP_NAME, "无法打开设置，请手动进入「设置 → 系统 → 存储」。")
+
+    def _sysclean_open_uninstall(self):
+        try:
+            os.startfile("appwiz.cpl")
+        except Exception:
+            QMessageBox.information(self, APP_NAME, "无法打开卸载面板，请手动进入「控制面板 → 程序和功能」。")
+
     def _check_all_clean(self, on):
         for i in range(self.clean_tree.topLevelItemCount()):
             self.clean_tree.topLevelItem(i).setCheckState(
@@ -3772,8 +4034,9 @@ class MainWindow(QMainWindow):
 
         tip = QLabel(
             "有些软件搬走目录后会打不开，因为原来的路径被写死在快捷方式、注册表或 Windows 服务里。\n"
-            "这个向导先把这些引用找出来、评估风险，再按「复制 → 校验 → 改引用 → 原位留链接」的顺序搬；\n"
-            "任一步失败都会自动还原。服务型软件先给风险等级，程序不会擅自修改服务。")
+            "最安全的做法是先用软件自带的「迁移 / 移动」功能（设置 → 应用 → 移动）；找不到时再用这个向导，\n"
+            "它按「复制 → 校验 → 改引用 → 原位留链接」的顺序搬，任一步失败都会自动还原。\n"
+            "服务型软件先给风险等级，程序不会擅自修改服务。")
         tip.setStyleSheet("color:#555; font-size:12px;")
         tip.setWordWrap(True)
         lay.addWidget(tip)
@@ -4548,7 +4811,8 @@ class MainWindow(QMainWindow):
                 ("单文件询问阈值MB", "非重点目录单文件询问下限（MB）", 10000),
                 ("批量询问阈值MB", "批量合并询问阈值（MB）", 10000),
                 ("聚合增长阈值MB", "聚合监控增长阈值（MB）", 100000),
-                ("告警剩余GB", "剩余空间告警线（GB）", 500))):
+                ("告警剩余GB", "剩余空间告警线（GB）", 500),
+                ("告警空闲百分比", "剩余空间告警线（%，低于即提醒）", 100))):
             lab = QLabel(label)
             lab.setStyleSheet(f"color:{GT.C['ink2']};font-size:{GT.human_font(13)}pt;")
             sp = QSpinBox()

@@ -25,6 +25,8 @@ CLEANER = ROOT / "guard_cleaner.py"
 MIGRATE = ROOT / "guard_migrate.py"
 ENGINE = ROOT / "c_disk_guard.py"
 GROWTH = ROOT / "guard_growth.py"
+SYSCLEAN = ROOT / "guard_sysclean.py"
+DRIVES = ROOT / "guard_drives.py"
 SPEC = ROOT / "CDiskGuardGUI.spec"
 GITIGNORE = ROOT / ".gitignore"
 PORTABLE_MANUAL = ROOT / "便携版" / "使用说明_桌面版.txt"
@@ -76,6 +78,8 @@ def main() -> int:
     s_migrate = read(MIGRATE)
     s_engine = read(ENGINE)
     s_growth = read(GROWTH)
+    s_sysclean = read(SYSCLEAN)
+    s_drives = read(DRIVES)
     s_spec, s_ignore, s_portable = read(SPEC), read(GITIGNORE), read(PORTABLE_MANUAL)
 
     # ---------- 1. 版本号 ----------
@@ -348,6 +352,30 @@ def main() -> int:
     for label, txt in (("README", s_readme), ("使用说明", s_manual)):
         c.ck("按类型分流" in txt,
              f"{label} 说明「缓存清理与搬家分流」")
+
+    # ---------- 11h. v6.20 系统缓存清理 + 常维护 + 迁移排序 + 扩容引导 ----------
+    c.ck("def scan(" in s_sysclean and "def clean(" in s_sysclean
+         and "_is_system_guarded" in s_sysclean,
+         "guard_sysclean 具备扫描/清理/系统目录兜底拦截",
+         "系统缓存清理模块缺失或缺少系统目录兜底")
+    c.ck("guard_sysclean" in s_spec,
+         "spec hiddenimports 含 guard_sysclean",
+         "打包会漏掉系统缓存清理模块")
+    c.ck("`guard_sysclean.py`" in s_readme,
+         "README 源码结构表含 guard_sysclean.py")
+    c.ck('"告警空闲百分比"' in s_engine and "maybe_update_grace_remind" in s_engine,
+         "引擎具备百分比空间告警 + 更新缓冲期提醒",
+         "常维护主动性缺失")
+    c.ck("优先建议" in s_migrate and "自带" in s_migrate,
+         "迁移向导前置「优先用应用自带迁移」",
+         "迁移排序未固化")
+    c.ck("has_recovery_partition" in s_drives,
+         "guard_drives 具备恢复分区检测（扩容引导）")
+    for label, txt in (("README", s_readme), ("使用说明", s_manual)):
+        c.ck("系统缓存" in txt and ("磁盘清理" in txt or "存储感知" in txt),
+             f"{label} 说明「系统缓存清理 + 引导」")
+        c.ck("空闲" in txt and "百分比" in txt or "15%" in txt,
+             f"{label} 说明「空闲百分比空间告警」")
 
     # ---------- 12. 发布包内文档（可选）----------
     if args.zip:
